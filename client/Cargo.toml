@@ -1,0 +1,12 @@
+[package]
+name = "webtransport-client-test"
+version = "0.1.0"
+edition = "2021"
+description = "Minimal test client for Socket.IO WebTransport issue #133"
+
+[dependencies]
+wtransport = { version = "0.6", features = ["dangerous-configuration"] }
+tokio = { version = "1", features = ["full"] }
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = "0.3"

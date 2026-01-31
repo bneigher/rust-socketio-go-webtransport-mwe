@@ -1,0 +1,8 @@
+# Generated certificates
+server/certs/
+
+# Rust build artifacts
+client/target/
+
+# Rust lock file (regenerated on build)
+client/Cargo.lock
