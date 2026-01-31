@@ -1,12 +1,13 @@
 //! Minimal reproducible example for Engine.IO WebTransport issue
 //! https://github.com/zishang520/socket.io/issues/133
 //!
-//! This client connects to a Socket.IO server's WebTransport endpoint and
-//! demonstrates that Engine.IO packets are sent as HTTP/3 capsules instead
-//! of on proper WebTransport bidirectional streams.
+//! This client uses a proper Engine.IO implementation over WebTransport
+//! to demonstrate that the Go server sends packets as HTTP/3 capsules
+//! instead of on WebTransport bidirectional streams.
 
+use rust_engineio::asynchronous::ClientBuilder;
 use std::time::Duration;
-use wtransport::{ClientConfig, Endpoint};
+use url::Url;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -16,122 +17,63 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     println!("===========================================");
-    println!("Socket.IO WebTransport Client Test");
+    println!("Engine.IO WebTransport Client Test");
     println!("===========================================");
-
-    let config = ClientConfig::builder()
-        .with_bind_default()
-        .with_no_cert_validation() // Accept self-signed certs
-        .build();
-
-    let endpoint = Endpoint::client(config)?;
-
-    println!("Connecting to https://localhost:4433/socket.io/ ...");
-
-    let connection = match tokio::time::timeout(
-        Duration::from_secs(10),
-        endpoint.connect("https://localhost:4433/socket.io/"),
-    )
-    .await
-    {
-        Ok(Ok(conn)) => {
-            println!("Connected! WebTransport session established.");
-            conn
-        }
-        Ok(Err(e)) => {
-            println!("Connection failed: {}", e);
-            return Err(e.into());
-        }
-        Err(_) => {
-            println!("Connection timed out (10s)");
-            return Ok(());
-        }
-    };
-
     println!();
-    println!("--- Testing Stream Reception ---");
-    println!("Waiting for server to open a bidirectional stream...");
-    println!("(Engine.IO should send open packet on a WebTransport stream)");
+    println!("This test uses a proper Engine.IO client implementation");
+    println!("(rust_engineio with WebTransport transport) to connect");
+    println!("to a Go Socket.IO server.");
     println!();
 
-    // Try to accept a stream from the server
-    // Per WebTransport spec, application data should come on streams, not capsules
-    match tokio::time::timeout(Duration::from_secs(15), connection.accept_bi()).await {
-        Ok(Ok((mut send, mut recv))) => {
-            println!("Stream accepted from server!");
+    let url = Url::parse("https://localhost:4433/socket.io/")?;
+    println!("Connecting to: {}", url);
+    println!();
 
-            let mut buf = vec![0u8; 4096];
-            match tokio::time::timeout(Duration::from_secs(5), recv.read(&mut buf)).await {
-                Ok(Ok(Some(n))) => {
-                    let data = &buf[..n];
-                    println!("Received {} bytes on stream:", n);
-                    println!("  Hex: {:02x?}", data);
-                    if let Ok(s) = std::str::from_utf8(data) {
-                        println!("  UTF-8: {}", s);
-                    }
+    // Build Engine.IO client with WebTransport transport
+    // This will:
+    // 1. Open a WebTransport session
+    // 2. Open a bidirectional stream
+    // 3. Wait for the Engine.IO open packet on that stream
+    println!("Building Engine.IO client with WebTransport transport...");
+    
+    let result = tokio::time::timeout(
+        Duration::from_secs(20),
+        ClientBuilder::new(url).build_webtransport()
+    ).await;
 
-                    // Send pong if it's a ping
-                    if data.starts_with(b"2") {
-                        println!("Responding to ping with pong...");
-                        send.write_all(b"3").await?;
-                    }
-                }
-                Ok(Ok(None)) => println!("Stream closed by server (no data)"),
-                Ok(Err(e)) => println!("Read error: {}", e),
-                Err(_) => println!("Read timed out (5s)"),
-            }
-        }
-        Ok(Err(e)) => {
-            println!("Failed to accept stream: {}", e);
-        }
-        Err(_) => {
-            println!("TIMEOUT: No stream received from server after 15 seconds.");
+    match result {
+        Ok(Ok(client)) => {
             println!();
-            println!("This indicates the server is NOT opening WebTransport streams.");
-            println!("Check server logs - Engine.IO packets are likely being sent as");
-            println!("HTTP/3 DATA capsules on the CONNECT request stream instead.");
+            println!("SUCCESS: Connected via WebTransport!");
+            println!("Client: {:?}", client);
+            
+            // Keep alive briefly
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            println!("Test passed!");
+        }
+        Ok(Err(e)) => {
+            println!();
+            println!("FAILED: Engine.IO connection error");
+            println!("Error: {:?}", e);
+            println!();
+            println!("This likely means the server is not sending the Engine.IO");
+            println!("open packet on a WebTransport stream as expected.");
+            println!();
+            println!("The rust_engineio client opens a bidirectional stream and");
+            println!("waits for data on that stream. If the server sends data as");
+            println!("HTTP/3 capsules on the CONNECT stream instead, the client");
+            println!("will timeout waiting for the handshake packet.");
+        }
+        Err(_) => {
+            println!();
+            println!("TIMEOUT: No response from server after 20 seconds");
+            println!();
+            println!("The Engine.IO client is waiting for the open packet on a");
+            println!("WebTransport bidirectional stream, but the server appears");
+            println!("to be sending data elsewhere (likely as HTTP/3 capsules on");
+            println!("the CONNECT request stream).");
         }
     }
-
-    println!();
-    println!("--- Testing Client-Initiated Stream ---");
-    println!("Opening a bidirectional stream from client...");
-
-    match tokio::time::timeout(Duration::from_secs(5), connection.open_bi()).await {
-        Ok(Ok(opening)) => match tokio::time::timeout(Duration::from_secs(5), opening).await {
-            Ok(Ok((mut send, mut recv))) => {
-                println!("Stream opened! Sending Engine.IO ping...");
-
-                // Send Engine.IO ping packet
-                send.write_all(b"2probe").await?;
-                println!("Sent: 2probe");
-
-                let mut buf = vec![0u8; 1024];
-                match tokio::time::timeout(Duration::from_secs(5), recv.read(&mut buf)).await {
-                    Ok(Ok(Some(n))) => {
-                        let response = &buf[..n];
-                        println!("Received {} bytes:", n);
-                        println!("  Hex: {:02x?}", response);
-                        if let Ok(s) = std::str::from_utf8(response) {
-                            println!("  UTF-8: {}", s);
-                        }
-                    }
-                    Ok(Ok(None)) => println!("Stream closed by server"),
-                    Ok(Err(e)) => println!("Read error: {}", e),
-                    Err(_) => println!("Read timed out (5s) - server may not be reading streams"),
-                }
-            }
-            Ok(Err(e)) => println!("Stream open error: {}", e),
-            Err(_) => println!("Stream open timed out"),
-        },
-        Ok(Err(e)) => println!("Failed to initiate stream: {}", e),
-        Err(_) => println!("Stream opening timed out"),
-    }
-
-    // Keep connection alive briefly to see any late responses
-    println!();
-    println!("Waiting 5 more seconds for any late responses...");
-    tokio::time::sleep(Duration::from_secs(5)).await;
 
     println!();
     println!("===========================================");
